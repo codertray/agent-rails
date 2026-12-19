@@ -1,0 +1,71 @@
+# Agent Rails
+
+Local structural analysis and linting for Swift, JavaScript, TypeScript, HTML, Go and Rust. Build with Rust 1.90 or later. The integration suite also needs Python 3.9 or later.
+
+```sh
+cargo test --locked
+cargo build --release --locked
+export PATH="$PWD/target/release:$PATH"
+agent-rails init --lang swift demo
+agent-rails scan demo --json
+agent-rails check demo --profile strict --json
+agent-rails outline demo/View.swift --line 5
+agent-rails refs navbar demo --mode term --json
+agent-rails watch demo --json --deep
+```
+
+Init writes only missing configs. Add your own source files before using outline. Directory commands use the given directory as root. File commands use the closest containing config or Git root, falling back to the file's parent.
+
+## Configuration
+
+Without a config the CLI checks all supported languages with the default native rules. Init enables SwiftLint for Swift and Biome for web projects. Example agent-rails.toml follows.
+
+```toml
+profile = "default"
+languages = ["swift", "typescript"]
+trust = false
+
+[rules.max_file_lines]
+max_lines = 500
+
+[swift.max_identifier_length]
+max_length = 40
+
+[rules.banned_slop_suffixes]
+suffixes = ["CheckerHandler", "ManagerHelper", "ServiceWrapper"]
+
+[rules.xcode_settings]
+enabled = true
+
+[linters]
+swiftlint = true
+biome = true
+markuplint = false
+swiftc = false
+xcodebuild = false
+```
+
+Each rule accepts enabled. Language tables override global rules. Limits default to 250 physical lines and 30 Unicode scalars per declaration name, or 40 for Swift. The minimum name limit is 15. The upgrade warning threshold is Xcode 27.2 (2720). Strict promotes native warnings. Exit 0 means no errors, 1 means errors, and 2 means invalid input or failed execution. Diagnostics omit tool messages and code excerpts.
+
+Put SwiftLint 0.65.1 and Biome 2.6.11 on PATH when enabled. Optional Markuplint 5.10.0 requires Node 24+. Only enable trust in projects you have reviewed. Deep checks invoke swiftc -typecheck per Swift file or xcodebuild build at the root. The fast lane is the default. Use --lane deep or --lane all for one-shot compiler results. Watch emits a ready event and revision-tagged NDJSON checks. It uses notify with a polling fallback and waits 200 ms for changes to settle.
+
+## Report contracts
+
+The import command parses existing reports locally. The Go and Rust commands below describe the expected report producers. Agent Rails does not execute those producers in this release.
+
+```sh
+agent-rails import golangci-lint report.json --json
+agent-rails import go-vet stdout.txt --stderr stderr.txt --json
+agent-rails import clippy messages.ndjson --json
+agent-rails import markuplint report.json --json
+```
+
+- golangci-lint v2.16.0 uses `golangci-lint run --output.json.path=stdout ./...`
+- Go vet uses `go vet -json ./...`
+- Clippy uses `cargo clippy --quiet --message-format=json -- --no-deps`
+
+## Index and performance
+
+The cache stores structural metadata in .agent-rails/cache. Each scan hashes files, reparses changed content and refreshes affected dependency edges. Locations are one-based. Tree-sitter columns count UTF-8 bytes. Symbol search lists same-name candidates in path and source order. Module resolution is lexical and handles local paths, common extensions and directory indexes. Package aliases, generated declarations and compiler-level type resolution are outside this analysis.
+
+Run `python3 bench/run.py` after a release build with both pinned fast tools on PATH. Each series launches 21 fresh processes against a primed 50-file project. The script checks median, nearest-rank p95 and maximum, enforcing the budgets without discarding outliers.
