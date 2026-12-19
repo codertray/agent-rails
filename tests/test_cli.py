@@ -235,3 +235,113 @@ class CLI(unittest.TestCase):
         d=self.cli('check','--lane','deep',status=1,env=env)['diagnostics'][0]
         self.assertIsNone(d['line'])
         self.assertEqual(d['severity'],'error')
+    def test_xcode_build_selection(self):
+        schemes=self.root/'Demo.xcodeproj/xcshareddata/xcschemes'
+        schemes.mkdir(parents=True)
+        (schemes/'Demo.xcscheme').touch()
+        env=self.tool('xcodebuild','Xcode 27.3','if [ "$1" = "-version" ]; then echo Xcode; exit 0; fi\nprintf "%s\\n" "$@" > invoked')
+        config='trust=true\n[linters]\nxcodebuild=true\n'
+        self.put('agent-rails.toml',config)
+        self.assertEqual(self.cli('check','--lane','deep',env=env)['diagnostics'],[])
+        args=self.root/'invoked'
+        self.assertEqual(args.read_text().splitlines(),['-project','Demo.xcodeproj','-scheme','Demo','-configuration','Debug','build'])
+        self.put('agent-rails.toml',config+'[xcodebuild]\nscheme="Demo Mac"\nconfiguration="Release"\ndestination="platform=macOS,variant=Mac Catalyst"')
+        self.assertEqual(self.cli('check','--lane','all',env=env)['diagnostics'],[])
+        self.assertEqual(args.read_text().splitlines(),['-project','Demo.xcodeproj','-scheme','Demo Mac','-configuration','Release','-destination','platform=macOS,variant=Mac Catalyst','build'])
+        self.put('agent-rails.toml',config+'[xcodebuild]\nscheme=""')
+        self.cli('check','--lane','deep',env=env,status=2)
+    def test_generated_directories(self):
+        self.put('agent-rails.toml','profile="strict"')
+        for folder in ['dist','packages/app/dist','node_modules','build','target','.build','DerivedData','.astro','.next','coverage']:
+            (self.root/folder).mkdir(parents=True)
+            self.put(folder+'/copy.js','function CopyManagerHelper() {}')
+        self.put('dist.js','function source() {}')
+        self.assertEqual([f['file'] for f in self.cli('scan')['files']],['dist.js'])
+        self.assertEqual(self.cli('check')['diagnostics'],[])
+        self.assertEqual(self.cli('refs','CopyManagerHelper')['matches'],[])
+        self.assertEqual(self.cli('check','dist/copy.js',status=1)['diagnostics'][0]['file'],'dist/copy.js')
+        self.assertEqual(self.cli('outline','dist/copy.js')['lines'],1)
+        self.assertEqual(self.cli('refs','CopyManagerHelper')['matches'],[])
+    def test_generated_watch(self):
+        import select
+        (self.root/'dist').mkdir()
+        p=subprocess.Popen([exe,'watch','--json'],cwd=self.root,stdout=subprocess.PIPE)
+        try:
+            self.assertTrue(select.select([p.stdout],[],[],5)[0])
+            self.assertEqual(json.loads(p.stdout.readline())['event'],'ready')
+            self.put('dist/out.js','const x = 1')
+            self.assertFalse(select.select([p.stdout],[],[],.65)[0])
+            self.put('app.js','const x = 2')
+            self.assertTrue(select.select([p.stdout],[],[],5)[0])
+            self.assertEqual(json.loads(p.stdout.readline())['revision'],1)
+        finally:
+            p.terminate()
+            p.wait(timeout=3)
+            p.stdout.close()
+    def test_long_test_functions(self):
+        self.put('agent-rails.toml','profile="strict"\n[rules.max_identifier_length]\nmax_length=15')
+        fixtures={
+            'suite.swift':'func testLongDescriptiveScenario() {}\n@Test("SECRET_SENTINEL")\nfunc verifiesLongScenario() {}\nfunc _testLongDescriptiveScenario() {}',
+            'suite.rs':'#[tokio::test]\nasync fn verifies_long_scenario() {}\n#[test]\nfn another_long_scenario() {}\nfn long_scenario_test() {}',
+            'suite_test.go':'package sample\nfunc TestLongScenarioWorks(t *testing.T) {}',
+            'suite.js':'function test_long_scenario_works() {}\nconst testLongScenarioWorks = () => {}',
+            'suite.ts':'class Suite {\n@test\n verifiesLongScenario() {}\n}'}
+        for path,body in fixtures.items():
+            self.put(path,body)
+        for run in range(2):
+            self.assertEqual(self.cli('check')['diagnostics'],[])
+        self.assertEqual(len(self.cli('refs','verifiesLongScenario')['candidates']),2)
+    def test_long_non_test_declarations(self):
+        self.put('agent-rails.toml','[rules.max_identifier_length]\nmax_length=15')
+        self.put('Tests.swift','// @Test\nfunc testingProductionEngine() {}\nlet testLongVariableName = 1\nfunc longHelperFunction() {}\nfunc testLongManagerHelper() {}')
+        self.put('suite.rs','#[test]\nfn ok() {}\nfn ordinary_long_function() {}')
+        ds=self.cli('check')['diagnostics']
+        self.assertEqual([(d['file'],d['line']) for d in ds if d['rule_id']=='max_identifier_length'],[('Tests.swift',2),('Tests.swift',3),('Tests.swift',4),('suite.rs',3)])
+        self.assertEqual([d['line'] for d in ds if d['rule_id']=='banned_slop_suffixes'],[5])
+    def test_swift_framework_names(self):
+        self.put('agent-rails.toml','profile="strict"')
+        self.put('App.swift','''class App: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    override func inheritedMethodWithAnExtremelyLongRequiredName() {}
+    @objc func customDelegateWithAnExtremelyLongRequiredName(_ sender: Any) {}
+    func ordinaryApplicationMethodWithAnExtremelyLongName() {}
+    func applicationShouldTerminateAfterLastWindowClosedLater() {}
+}
+class Plain {
+    @objc func ordinaryExposedMethodWithAnExtremelyLongName() {}
+    // override
+    func anotherOrdinaryMethodWithAnExtremelyLongName() {}
+}
+''')
+        for _ in range(2):
+            ds=self.cli('check',status=1)['diagnostics']
+            self.assertEqual([d['line'] for d in ds],[5,6,9,11])
+            self.assertTrue(all(d['promoted'] and d['rule_id']=='max_identifier_length' for d in ds))
+        self.put('App.swift','func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }')
+        self.assertEqual(self.cli('check')['diagnostics'],[])
+    def test_other_delegate_names(self):
+        self.put('agent-rails.toml','profile="strict"\n[swift.max_identifier_length]\nmax_length=15')
+        self.put('App.swift','class App {\n func applicationDidReceiveMemoryWarning(_ sender: UIApplication) {}\n func webViewWebContentProcessDidTerminate(_ view: WKWebView) {}\n}')
+        self.assertEqual(self.cli('check')['diagnostics'],[])
+    def test_unsupported(self):
+        (self.root/'pages').mkdir()
+        (self.root/'dist').mkdir()
+        self.put('pages/home.astro','SECRET_SENTINEL')
+        self.put('about.mdx','SECRET_SENTINEL')
+        self.put('dist/skip.mdx','SECRET_SENTINEL')
+        self.put('code.js','const x = 1')
+        expected=[{'extension':'.mdx','path':'about.mdx'},{'extension':'.astro','path':'pages/home.astro'}]
+        for _ in range(2):
+            self.assertEqual(self.cli('scan')['unsupported'],expected)
+        (self.root/'about.mdx').unlink()
+        self.assertEqual(self.cli('scan')['unsupported'],expected[1:])
+    def test_objc_protocol_delegate(self):
+        self.put('agent-rails.toml','profile="strict"')
+        self.put('Delegate.swift','''@objc protocol DownloadDelegate {
+    func downloadSessionDidFinishProcessingAllPendingItems(_ session: Any)
+}
+extension Controller: DownloadDelegate {
+    @objc func downloadSessionDidFinishProcessingAllPendingItems(_ session: Any) {}
+}
+''')
+        self.assertEqual(self.cli('check')['diagnostics'],[])

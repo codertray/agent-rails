@@ -3,6 +3,9 @@ name="agent-rails"
 version="0.1.0"
 edition="2024"
 rust-version="1.90"
+license = "MIT"
+description = "Deterministic local code checks, structural outlines, and cross-file references for coding agents."
+repository = "https://github.com/codertray/agent-rails"
 
 [dependencies]
 tree-sitter="=0.27.3"

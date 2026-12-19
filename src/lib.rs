@@ -52,6 +52,8 @@ struct Symbol {
     line: usize,
     column: usize,
     definition: bool,
+    test_function: bool,
+    framework_method: bool,
     term: bool,
 }
 #[derive(Serialize, Deserialize)]
@@ -64,9 +66,13 @@ struct Scope {
     children: Vec<Scope>,
 }
 mod analyze;
+mod swift_methods;
+mod test_functions;
 use analyze::visit;
 #[derive(Default, Serialize, Deserialize)]
 pub struct Index {
+    #[serde(skip)]
+    unsupported: BTreeMap<String, String>,
     files: BTreeMap<String, File>,
     languages: BTreeSet<String>,
     potential: BTreeMap<String, BTreeSet<String>>,
@@ -74,10 +80,15 @@ pub struct Index {
 }
 mod cache;
 use cache::index;
-pub use cache::{locate, scan};
+pub use cache::{locate, outline_file, scan};
 impl Index {
     pub fn report(&self) -> Value {
-        json!({"files":self.files.values().map(|f|json!({"file":f.file,"language":f.language,"nodes":f.nodes,"errors":f.errors,"lines":f.lines,"imports":f.imports,"exports":f.exports})).collect::<Vec<_>>(),"languages":self.languages,"dependents":self.dependents})
+        let unsupported = self
+            .unsupported
+            .iter()
+            .map(|(path, extension)| json!({"path":path,"extension":extension}))
+            .collect::<Vec<_>>();
+        json!({"unsupported":unsupported,"files":self.files.values().map(|f|json!({"file":f.file,"language":f.language,"nodes":f.nodes,"errors":f.errors,"lines":f.lines,"imports":f.imports,"exports":f.exports})).collect::<Vec<_>>(),"languages":self.languages,"dependents":self.dependents})
     }
     pub fn refs(&self, name: &str, term: bool) -> Value {
         let mut matches = vec![];

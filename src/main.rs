@@ -81,10 +81,7 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
         }
         Command::Scan { dir } => scan(&dir)?.report(),
         Command::Refs { symbol, dir, mode } => scan(&dir)?.refs(&symbol, mode == "term"),
-        Command::Outline { file, line } => {
-            let (dir, key) = locate(&file)?;
-            scan(&dir)?.outline(&key, line)?
-        }
+        Command::Outline { file, line } => outline_file(&file, line)?,
     };
     if cli.json {
         println!("{v}")

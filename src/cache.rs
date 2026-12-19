@@ -16,21 +16,64 @@ pub fn scan(root: &Path) -> Result<Index> {
     index(root)
 }
 pub(super) fn index(root: &Path) -> Result<Index> {
+    selected(root, "")
+}
+fn generated(name: &std::ffi::OsStr) -> bool {
+    matches!(
+        name.to_str(),
+        Some(
+            "dist"
+                | "node_modules"
+                | "build"
+                | "target"
+                | ".build"
+                | "DerivedData"
+                | ".astro"
+                | ".next"
+                | "coverage"
+                | ".nuxt"
+                | ".output"
+                | ".turbo"
+                | ".vite"
+                | ".svelte-kit"
+        )
+    )
+}
+pub(super) fn include_entry(e: &walkdir::DirEntry) -> bool {
+    e.depth() == 0
+        || !e.file_type().is_dir()
+        || !(generated(e.file_name())
+            || matches!(e.file_name().to_str(), Some(".git" | ".agent-rails")))
+}
+pub fn outline_file(file: &Path, line: Option<usize>) -> Result<Value> {
+    let (root, key) = locate(file)?;
+    rules::load(&root)?;
+    selected(&root, &key)?.outline(&key, line)
+}
+pub(super) fn selected(root: &Path, key: &str) -> Result<Index> {
     ensure!(root.is_dir());
+    // Explicit files in generated directories must never enter the project cache.
+    let isolated = Path::new(key)
+        .parent()
+        .is_some_and(|p| p.iter().any(generated));
+    let start = if isolated {
+        root.join(key)
+    } else {
+        root.to_owned()
+    };
     let cache = root.join(".agent-rails/cache");
-    let path = cache.join("v5.json");
-    let mut old: Index = fs::read(&path)
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default();
+    let path = cache.join("v7.json");
+    let mut old: Index = if isolated {
+        Index::default()
+    } else {
+        fs::read(&path)
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    };
     let mut idx = Index::default();
     let mut changed = BTreeSet::new();
-    for e in WalkDir::new(root).into_iter().filter_entry(|e| {
-        !matches!(
-            e.file_name().to_str(),
-            Some(".git" | ".agent-rails" | "target" | "node_modules" | ".build")
-        )
-    }) {
+    for e in WalkDir::new(&start).into_iter().filter_entry(include_entry) {
         let e = e?;
         let file = e
             .path()
@@ -78,6 +121,15 @@ pub(super) fn index(root: &Path) -> Result<Index> {
                 f.scopes = scopes;
             }
             idx.files.insert(file, f);
+        } else {
+            let extension = e
+                .path()
+                .extension()
+                .and_then(|e| e.to_str())
+                .filter(|e| !e.is_empty())
+                .map(|e| format!(".{e}"))
+                .unwrap_or_default();
+            idx.unsupported.insert(file, extension);
         }
     }
     changed.extend(old.files.into_keys());
@@ -140,6 +192,9 @@ pub(super) fn index(root: &Path) -> Result<Index> {
                 }
             }
         }
+    }
+    if isolated {
+        return Ok(idx);
     }
     if !changed.is_empty() || idx.languages != old.languages || !path.exists() {
         fs::create_dir_all(&cache)?;

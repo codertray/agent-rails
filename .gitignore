@@ -1,3 +1,7 @@
 /target/
 .agent-rails/
 __pycache__/
+
+.env
+.env.*
+!.env.example

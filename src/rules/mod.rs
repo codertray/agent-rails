@@ -22,6 +22,8 @@ pub(crate) struct Config {
     pub linters: BTreeMap<String, bool>,
     #[serde(default)]
     pub trust: bool,
+    #[serde(default)]
+    pub xcodebuild: adapters::xcode::Options,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -143,6 +145,7 @@ pub(crate) fn load(root: &Path) -> Result<Config> {
         n.as_str(),
         "swiftlint" | "biome" | "markuplint" | "swiftc" | "xcodebuild"
     )));
+    c.xcodebuild.validate()?;
     Ok(c)
 }
 pub(crate) fn check_subset(
@@ -159,7 +162,7 @@ pub(crate) fn check_subset(
     let c = load(&root)?;
     let selected = profile.or(c.profile.as_deref()).unwrap_or("default");
     ensure!(matches!(selected, "default" | "strict"));
-    let mut idx = index(&root)?;
+    let mut idx = cache::selected(&root, &key)?;
     if let Some(files) = subset {
         idx.files.retain(|k, _| files.contains(k));
     }

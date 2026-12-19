@@ -90,6 +90,8 @@ pub(super) fn visit(n: Node, s: &str, f: &mut File, scopes: &mut Vec<Scope>, dec
                     },
                     term: true,
                     definition: false,
+                    test_function: false,
+                    framework_method: false,
                 });
             }
         }
@@ -123,6 +125,10 @@ pub(super) fn visit(n: Node, s: &str, f: &mut File, scopes: &mut Vec<Scope>, dec
             }
         }
         f.symbols.push(Symbol {
+            framework_method: decl == Some(n.id())
+                && f.language == "swift"
+                && swift_methods::required(n, &name, s),
+            test_function: decl == Some(n.id()) && test_functions::is_test(n, &name, s),
             name,
             line,
             column: col,

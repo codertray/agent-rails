@@ -17,12 +17,10 @@ fn pass(root: &Path, lane: &str) -> (Value, i32) {
 }
 fn snapshot(root: &Path) -> Result<BTreeMap<PathBuf, (u64, std::time::SystemTime)>> {
     let mut map = BTreeMap::new();
-    for e in WalkDir::new(root).into_iter().filter_entry(|e| {
-        !matches!(
-            e.file_name().to_str(),
-            Some(".git" | ".agent-rails" | "target" | "node_modules" | ".build")
-        )
-    }) {
+    for e in WalkDir::new(root)
+        .into_iter()
+        .filter_entry(cache::include_entry)
+    {
         let entry = e?;
         let name = entry.file_name().to_string_lossy();
         if entry.file_type().is_file()

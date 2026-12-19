@@ -30,41 +30,9 @@ pub trait LinterAdapter {
     fn run(&self, ctx: Context) -> Result<AdapterResult>;
 }
 pub struct Tool(pub String);
-fn execute(
-    root: &Path,
-    name: &str,
-    args: &[&str],
-    timeout: Duration,
-) -> Result<(i32, String, String)> {
-    let mut out = tempfile::tempfile()?;
-    let mut err = tempfile::tempfile()?;
-    let mut child = Command::new(name)
-        .args(args)
-        .current_dir(root)
-        .stdin(Stdio::null())
-        .stdout(out.try_clone()?)
-        .stderr(err.try_clone()?)
-        .spawn()?;
-    let start = Instant::now();
-    let code = loop {
-        if let Some(status) = child.try_wait()? {
-            break status.code().context("adapter crash")?;
-        }
-        if start.elapsed() > timeout {
-            let _ = child.kill();
-            child.wait()?;
-            anyhow::bail!("timeout")
-        }
-        thread::sleep(Duration::from_millis(2))
-    };
-    let read = |f: &mut fs::File| -> Result<String> {
-        f.rewind()?;
-        let mut s = String::new();
-        f.read_to_string(&mut s)?;
-        Ok(s)
-    };
-    Ok((code, read(&mut out)?, read(&mut err)?))
-}
+mod process;
+use process::execute;
+pub(crate) mod xcode;
 impl LinterAdapter for Tool {
     fn lane(&self) -> Lane {
         if matches!(self.0.as_str(), "swiftc" | "xcodebuild") {
@@ -117,6 +85,11 @@ impl LinterAdapter for Tool {
         Ok(())
     }
     fn run(&self, ctx: Context) -> Result<AdapterResult> {
+        self.run_configured(ctx, &xcode::Options::default())
+    }
+}
+impl Tool {
+    fn run_configured(&self, ctx: Context, options: &xcode::Options) -> Result<AdapterResult> {
         let name = self.0.as_str();
         let file = ctx.file;
         let safe = if file.starts_with('-') {
@@ -124,11 +97,15 @@ impl LinterAdapter for Tool {
         } else {
             file.into()
         };
+        let build_args;
         let mut args = match name {
             "swiftlint" => vec!["lint", "--reporter", "json", &safe],
             "biome" => vec!["lint", "--reporter=json", "--max-diagnostics=none", &safe],
             "markuplint" => vec![&safe, "--format", "JSON"],
-            "xcodebuild" => vec!["build"],
+            "xcodebuild" => {
+                build_args = options.args(ctx.root)?;
+                build_args.iter().map(String::as_str).collect()
+            }
             "swiftc" => vec!["-typecheck", &safe],
             _ => anyhow::bail!("unsupported"),
         };
@@ -220,7 +197,10 @@ pub(crate) fn run(
         t.probe(root)
             .with_context(|| format!("Required linter {name} is unavailable or incompatible"))?;
         if name == "xcodebuild" {
-            ds.extend(t.run(Context { root, file: "" })?.diagnostics);
+            ds.extend(
+                t.run_configured(Context { root, file: "" }, &c.xcodebuild)?
+                    .diagnostics,
+            );
             continue;
         }
         for f in idx.files.values() {
