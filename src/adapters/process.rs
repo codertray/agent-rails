@@ -20,8 +20,9 @@ pub(super) fn execute(
             break status.code().context("adapter crash")?;
         }
         if start.elapsed() > timeout {
-            let _ = child.kill();
+            let killed = child.kill();
             child.wait()?;
+            killed?;
             anyhow::bail!("timeout")
         }
         thread::sleep(Duration::from_millis(2))

@@ -16,7 +16,11 @@ agent-rails watch demo --json --deep
 
 Init writes only missing configs. Add your own source files before using outline. Directory commands use the given directory as root. File commands use the closest containing config or Git root, falling back to the file's parent.
 
-The JSON scan report lists unrecognized files in `unsupported` with a relative `path` and dotted `extension` (empty for extensionless files). It does not read their contents. Ignored directories are omitted.
+The JSON reports from `scan` and `check` list all files unsupported by the structural index in `unsupported` with a relative `path` and dotted `extension` (empty for extensionless files). The list contains no file contents. Ignored directories are omitted.
+
+## Project review
+
+See [project review rules](REVIEW-RULES.md) for the new rule IDs, default settings, examples, Git comparison behavior and framework coverage. Use `check --json` to see partial Astro checks and all unsupported paths.
 
 ## Configuration
 
@@ -93,6 +97,10 @@ Run `python3 bench/run.py` after a release build with both pinned fast tools on 
 
 ## Repository privacy check
 
+Enable `[rules.private_data]` with `enabled = true` for any project. Native checks default to **no sibling matching**. Opt in separately with `[rules.sibling_folders]` and `enabled = true`. Store private names outside version control using the Git-local file or environment variable below. The optional `terms` array in the privacy table is best suited to untracked configuration.
+
+The standalone release guard uses the same Rust matcher. The Python wrapper preserves its original behavior for existing contributors. The following environment setting applies only to that wrapper.
+
 Run `python3 scripts/check_privacy.py` from the repository root, or use `cargo test --locked`. The release test checks Git-tracked filenames, staged contents and working copies. Run it again after staging new files. A match fails the check without printing the matched text. A filename containing a private term is redacted.
 
 The check discovers the host name, macOS computer and local host names, home and checkout paths, and immediate sibling directory names at runtime. It reads no files in sibling projects. Inferred sibling names use whole-word matching with a four-character minimum. The check also recognizes common absolute home and temporary path prefixes.
@@ -103,6 +111,6 @@ If a sibling directory has a common name such as `rust`, it can flag legitimate 
 AGENT_RAILS_CHECK_SIBLINGS=false
 ```
 
-The default is `true`. A setting in the process environment takes precedence over `.env`. Machine names, paths and explicit private terms are always checked.
+The standalone wrapper default is `true`. A setting in the process environment takes precedence over `.env`. Machine names, paths and explicit private terms are always checked.
 
 For additional aliases and project names, put one term per line in the local file returned by `git rev-parse --git-path info/agent-rails-private`. This file is outside the working tree. Other clones and CI do not inherit it. Set `AGENT_RAILS_PRIVATE_TERMS` as a multiline secret to supply additional terms there.

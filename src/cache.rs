@@ -12,8 +12,11 @@ pub fn locate(path: &Path) -> Result<(PathBuf, String)> {
     ))
 }
 pub fn scan(root: &Path) -> Result<Index> {
-    rules::load(root)?;
-    index(root)
+    let root = root.canonicalize()?;
+    let cfg = rules::load(&root)?;
+    let mut idx = index(&root)?;
+    idx.privacy = rules::private_data::patterns(&root, &cfg)?;
+    Ok(idx)
 }
 pub(super) fn index(root: &Path) -> Result<Index> {
     selected(root, "")
@@ -47,8 +50,10 @@ pub(super) fn include_entry(e: &walkdir::DirEntry) -> bool {
 }
 pub fn outline_file(file: &Path, line: Option<usize>) -> Result<Value> {
     let (root, key) = locate(file)?;
-    rules::load(&root)?;
-    selected(&root, &key)?.outline(&key, line)
+    let cfg = rules::load(&root)?;
+    let mut idx = selected(&root, &key)?;
+    idx.privacy = rules::private_data::patterns(&root, &cfg)?;
+    idx.outline(&key, line)
 }
 pub(super) fn selected(root: &Path, key: &str) -> Result<Index> {
     ensure!(root.is_dir());

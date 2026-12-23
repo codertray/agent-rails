@@ -1,61 +1,29 @@
 use super::*;
 use std::io::Write;
+macro_rules! pattern {
+    ($pattern:literal) => {{
+        static RE: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($pattern).expect("valid rule pattern"));
+        &*RE
+    }};
+}
 mod banned_slop_suffixes;
 mod max_file_lines;
 mod max_identifier_length;
 pub(crate) mod xcode_settings;
 const LANGS: [&str; 6] = ["swift", "javascript", "typescript", "html", "go", "rust"];
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Config {
-    profile: Option<String>,
-    pub languages: Option<Vec<String>>,
-    #[serde(default)]
-    rules: Settings,
-    swift: Option<Settings>,
-    javascript: Option<Settings>,
-    typescript: Option<Settings>,
-    html: Option<Settings>,
-    go: Option<Settings>,
-    rust: Option<Settings>,
-    #[serde(default)]
-    pub linters: BTreeMap<String, bool>,
-    #[serde(default)]
-    pub trust: bool,
-    #[serde(default)]
-    pub xcodebuild: adapters::xcode::Options,
-}
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Settings {
-    max_file_lines: Option<Lines>,
-    max_identifier_length: Option<Length>,
-    banned_slop_suffixes: Option<Suffix>,
-    xcode_settings: Option<Toggle>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Lines {
-    enabled: Option<bool>,
-    max_lines: Option<usize>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Length {
-    enabled: Option<bool>,
-    max_length: Option<usize>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Suffix {
-    enabled: Option<bool>,
-    suffixes: Option<Vec<String>>,
-}
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Toggle {
-    enabled: Option<bool>,
-}
+mod settings;
+pub(crate) use settings::Config;
+use settings::*;
+mod history;
+mod review;
+mod syntax;
+use review::*;
+mod duplicate_code;
+mod html_accessibility;
+pub(crate) mod paths;
+pub(crate) mod private_data;
+mod sibling_folders;
 #[derive(Default)]
 struct Params {
     lines: Option<usize>,
@@ -65,14 +33,7 @@ struct Params {
 }
 impl Config {
     fn params(&self, lang: &str) -> Result<Params> {
-        let local = match lang {
-            "swift" => &self.swift,
-            "javascript" => &self.javascript,
-            "typescript" => &self.typescript,
-            "html" => &self.html,
-            "go" => &self.go,
-            _ => &self.rust,
-        };
+        let local = self.local(lang);
         let (mut lines, mut length, mut suffixes) = (
             250,
             if lang == "swift" { 40 } else { 30 },
@@ -113,6 +74,7 @@ impl Config {
 }
 mod init;
 pub use init::init;
+pub use private_data::release_privacy;
 trait Rule {
     fn run(&self, f: &File, p: &Params, out: &mut Vec<Value>) -> Result<()>;
 }
@@ -145,6 +107,7 @@ pub(crate) fn load(root: &Path) -> Result<Config> {
         n.as_str(),
         "swiftlint" | "biome" | "markuplint" | "swiftc" | "xcodebuild"
     )));
+    c.validate()?;
     c.xcodebuild.validate()?;
     Ok(c)
 }
@@ -163,11 +126,19 @@ pub(crate) fn check_subset(
     let selected = profile.or(c.profile.as_deref()).unwrap_or("default");
     ensure!(matches!(selected, "default" | "strict"));
     let mut idx = cache::selected(&root, &key)?;
+    let mut ds = vec![];
+    let coverage = if lane != "deep" {
+        review::run(&root, &idx, &key, subset, &c, &mut ds)?
+    } else {
+        Coverage {
+            privacy: private_data::patterns(&root, &c)?,
+            ..Coverage::default()
+        }
+    };
     if let Some(files) = subset {
         idx.files.retain(|k, _| files.contains(k));
     }
-    ensure!(key.is_empty() || idx.files.contains_key(&key));
-    let mut ds = vec![];
+    ensure!(key.is_empty() || idx.files.contains_key(&key) || idx.unsupported.contains_key(&key));
     let registry: [&dyn Rule; 4] = [
         &max_file_lines::Check,
         &max_identifier_length::Check,
@@ -206,6 +177,16 @@ pub(crate) fn check_subset(
     } else {
         adapters::run(&root, &idx, &key, &c, lane, &mut ds)?;
     }
+    if lane != "deep" {
+        html_accessibility::run(&root, &idx, &key, &c, &mut ds)?;
+    }
+    coverage.redact(&mut ds);
+    let mut unsupported = json!(idx.unsupported_report());
+    let mut partial = json!(coverage.partial);
+    if let Some(re) = &coverage.privacy {
+        private_data::redact(&mut unsupported, re);
+        private_data::redact(&mut partial, re);
+    }
     for d in &mut ds {
         if selected == "strict" && d["source"] == "native" && d["severity"] == "warning" {
             d["severity"] = json!("error");
@@ -220,6 +201,35 @@ pub(crate) fn check_subset(
             d.to_string(),
         )
     });
+    ds.dedup_by(|a, b| a["source"] == "native" && a == b);
     let status = i32::from(ds.iter().any(|d| d["severity"] == "error"));
-    Ok((json!({"diagnostics":ds}), status))
+    Ok((
+        json!({"diagnostics":ds,"partial":partial,"unsupported":unsupported}),
+        status,
+    ))
 }
+mod astro_alt;
+mod astro_client_only;
+mod astro_html;
+mod ci_failures;
+mod comments;
+mod debug_output;
+mod dependency_changes;
+mod fixme_comments;
+mod hardcoded_secrets;
+mod insecure_patterns;
+mod lint_settings;
+mod next_alt;
+mod next_async_client;
+mod next_image;
+mod out_of_scope;
+mod react_hooks;
+mod react_keys;
+mod react_labels;
+mod stubs;
+mod suppressions;
+mod swallowed_errors;
+mod swiftui_accessibility;
+mod test_tampering;
+mod todo_comments;
+mod undeclared_dependencies;

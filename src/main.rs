@@ -10,6 +10,12 @@ struct Cli {
 }
 #[derive(clap::Subcommand)]
 enum Command {
+    Privacy {
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        #[arg(long)]
+        siblings: bool,
+    },
     Watch {
         #[arg(default_value = ".")]
         dir: PathBuf,
@@ -59,6 +65,7 @@ use agent_rails::*;
 fn run(cli: Cli) -> anyhow::Result<i32> {
     let mut status = 0;
     let v = match cli.cmd {
+        Command::Privacy { dir, siblings } => return release_privacy(&dir, siblings),
         Command::Watch { dir, deep } => return watch(&dir, deep),
         Command::Import {
             tool,
@@ -86,6 +93,18 @@ fn run(cli: Cli) -> anyhow::Result<i32> {
     if cli.json {
         println!("{v}")
     } else {
+        for (field, label) in [
+            ("unsupported", "Unsupported"),
+            ("partial", "Partially checked"),
+        ] {
+            if let Some(files) = v[field].as_array() {
+                for entry in files {
+                    if let Some(path) = entry.as_str().or_else(|| entry["path"].as_str()) {
+                        println!("{label}  {path}");
+                    }
+                }
+            }
+        }
         if let Some(t) = v["text"].as_str() {
             println!("{t}")
         }

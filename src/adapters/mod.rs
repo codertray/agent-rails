@@ -85,11 +85,16 @@ impl LinterAdapter for Tool {
         Ok(())
     }
     fn run(&self, ctx: Context) -> Result<AdapterResult> {
-        self.run_configured(ctx, &xcode::Options::default())
+        self.run_configured(ctx, &xcode::Options::default(), None)
     }
 }
 impl Tool {
-    fn run_configured(&self, ctx: Context, options: &xcode::Options) -> Result<AdapterResult> {
+    pub(crate) fn run_configured(
+        &self,
+        ctx: Context,
+        options: &xcode::Options,
+        a11y: Option<&str>,
+    ) -> Result<AdapterResult> {
         let name = self.0.as_str();
         let file = ctx.file;
         let safe = if file.starts_with('-') {
@@ -111,6 +116,13 @@ impl Tool {
         };
         if name == "swiftc" && file.is_empty() {
             args.pop();
+        }
+        if let Some(config) = a11y {
+            if name == "markuplint" {
+                args.extend(["--config", config]);
+            } else {
+                args.push("--only=a11y");
+            }
         }
         let (code, out, err) = execute(
             ctx.root,
@@ -198,7 +210,7 @@ pub(crate) fn run(
             .with_context(|| format!("Required linter {name} is unavailable or incompatible"))?;
         if name == "xcodebuild" {
             ds.extend(
-                t.run_configured(Context { root, file: "" }, &c.xcodebuild)?
+                t.run_configured(Context { root, file: "" }, &c.xcodebuild, None)?
                     .diagnostics,
             );
             continue;

@@ -25,6 +25,12 @@ fn snapshot(root: &Path) -> Result<BTreeMap<PathBuf, (u64, std::time::SystemTime
         let name = entry.file_name().to_string_lossy();
         if entry.file_type().is_file()
             && (grammar(&name).is_some()
+                || rules::paths::framework(&name)
+                || rules::paths::manifest(&name)
+                || rules::paths::lock(&name)
+                || rules::paths::lint(&name)
+                || name.starts_with(".env")
+                || rules::paths::ci(&entry.path().strip_prefix(root)?.to_string_lossy())
                 || matches!(
                     &*name,
                     "agent-rails.toml"
@@ -46,7 +52,9 @@ pub fn watch(dir: &Path, deep: bool) -> Result<i32> {
     ensure!(root.is_dir());
     let (tx, rx) = mpsc::channel();
     let handler = move |event: notify::Result<notify::Event>| {
-        let _ = tx.send(event);
+        if tx.send(event).is_err() {
+            eprintln!("Watch event receiver closed.");
+        }
     };
     let _watcher: Box<dyn Watcher> =
         match notify::recommended_watcher(handler.clone()).and_then(|mut w| {
@@ -111,7 +119,9 @@ pub fn watch(dir: &Path, deep: bool) -> Result<i32> {
                 let root = root.clone();
                 let done = done.clone();
                 thread::spawn(move || {
-                    let _ = done.send((rev, pass(&root, "deep")));
+                    if done.send((rev, pass(&root, "deep"))).is_err() {
+                        eprintln!("Watch result receiver closed.");
+                    }
                 });
             }
         }

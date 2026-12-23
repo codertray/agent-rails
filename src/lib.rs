@@ -7,7 +7,7 @@ fn grammar(path: &str) -> Option<(&'static str, Language)> {
     Some(match path.rsplit('.').next()? {
         "xcproj" | "pbxproj" | "swift" => ("swift", tree_sitter_swift::LANGUAGE.into()),
         "js" | "jsx" | "mjs" | "cjs" => ("javascript", tree_sitter_javascript::LANGUAGE.into()),
-        "ts" => (
+        "ts" | "mts" | "cts" => (
             "typescript",
             tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
         ),
@@ -72,6 +72,8 @@ use analyze::visit;
 #[derive(Default, Serialize, Deserialize)]
 pub struct Index {
     #[serde(skip)]
+    privacy: Option<regex::Regex>,
+    #[serde(skip)]
     unsupported: BTreeMap<String, String>,
     files: BTreeMap<String, File>,
     languages: BTreeSet<String>,
@@ -82,13 +84,20 @@ mod cache;
 use cache::index;
 pub use cache::{locate, outline_file, scan};
 impl Index {
-    pub fn report(&self) -> Value {
-        let unsupported = self
-            .unsupported
+    fn public(&self, mut value: Value) -> Value {
+        if let Some(re) = &self.privacy {
+            rules::private_data::redact(&mut value, re);
+        }
+        value
+    }
+    fn unsupported_report(&self) -> Vec<Value> {
+        self.unsupported
             .iter()
             .map(|(path, extension)| json!({"path":path,"extension":extension}))
-            .collect::<Vec<_>>();
-        json!({"unsupported":unsupported,"files":self.files.values().map(|f|json!({"file":f.file,"language":f.language,"nodes":f.nodes,"errors":f.errors,"lines":f.lines,"imports":f.imports,"exports":f.exports})).collect::<Vec<_>>(),"languages":self.languages,"dependents":self.dependents})
+            .collect()
+    }
+    pub fn report(&self) -> Value {
+        self.public(json!({"unsupported":self.unsupported_report(),"files":self.files.values().map(|f|json!({"file":f.file,"language":f.language,"nodes":f.nodes,"errors":f.errors,"lines":f.lines,"imports":f.imports,"exports":f.exports})).collect::<Vec<_>>(),"languages":self.languages,"dependents":self.dependents}))
     }
     pub fn refs(&self, name: &str, term: bool) -> Value {
         let mut matches = vec![];
@@ -104,7 +113,7 @@ impl Index {
                 }
             }
         }
-        json!({"matches":matches,"candidates":candidates})
+        self.public(json!({"matches":matches,"candidates":candidates}))
     }
     pub fn outline(&self, file: &str, line: Option<usize>) -> Result<Value> {
         let f = self.files.get(file).context("unknown file")?;
@@ -134,12 +143,12 @@ impl Index {
             }
         }
         Ok(
-            json!({"file":file,"lines":f.lines,"scopes":f.scopes,"inside":inside,"line":line,"text":text,"connected":connected}),
+            self.public(json!({"file":file,"lines":f.lines,"scopes":f.scopes,"inside":inside,"line":line,"text":text,"connected":connected})),
         )
     }
 }
 mod rules;
-pub use rules::{check, init};
+pub use rules::{check, init, release_privacy};
 pub mod adapters;
 mod watch;
 pub use watch::watch;
